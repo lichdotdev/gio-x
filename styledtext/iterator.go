@@ -2,6 +2,7 @@ package styledtext
 
 import (
 	"image"
+	"image/color"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -48,6 +49,8 @@ type textIterator struct {
 	first bool
 	// baseline tracks the location of the first line of text's baseline.
 	baseline int
+	// lastAdvance is the advance of the last glyph counted in runes.
+	lastAdvance fixed.Int26_6
 }
 
 // processGlyph checks whether the glyph is visible within the iterator's configured
@@ -69,6 +72,7 @@ func (it *textIterator) processGlyph(g text.Glyph, ok bool) (_ text.Glyph, visib
 		return g, false
 	}
 	it.runes += int(g.Runes)
+	it.lastAdvance = g.Advance
 	it.hasNewline = it.hasNewline || (g.Flags&text.FlagLineBreak > 0 && g.Flags&text.FlagParagraphBreak > 0)
 	if it.maxLines > 0 {
 		if g.Flags&text.FlagLineBreak != 0 {
@@ -128,7 +132,7 @@ func max[T constraints.Ordered](a, b T) T {
 // expected to be passed back in on the following invocation.
 // This design is awkward, but prevents the line slice from escaping
 // to the heap.
-func (it *textIterator) paintGlyph(gtx layout.Context, shaper *text.Shaper, glyph text.Glyph, line []text.Glyph) ([]text.Glyph, bool) {
+func (it *textIterator) paintGlyph(gtx layout.Context, shaper *text.Shaper, ink color.NRGBA, glyph text.Glyph, line []text.Glyph) ([]text.Glyph, bool) {
 	_, visibleOrBefore := it.processGlyph(glyph, true)
 	if it.visible {
 		if !it.init {
@@ -143,6 +147,8 @@ func (it *textIterator) paintGlyph(gtx layout.Context, shaper *text.Shaper, glyp
 	if glyph.Flags&text.FlagLineBreak > 0 || cap(line)-len(line) == 0 || !visibleOrBefore {
 		t := op.Offset(it.lineOff).Push(gtx.Ops)
 		outline := clip.Outline{Path: shaper.Shape(line)}.Op().Push(gtx.Ops)
+		// A bitmap glyph of the batch before leaves its image as the paint.
+		paint.ColorOp{Color: ink}.Add(gtx.Ops)
 		paint.PaintOp{}.Add(gtx.Ops)
 		outline.Pop()
 		if call := shaper.Bitmaps(line); call != (op.CallOp{}) {
