@@ -4,6 +4,7 @@ package styledtext
 import (
 	"image"
 	"image/color"
+	"unicode"
 	"unicode/utf8"
 
 	"gioui.org/font"
@@ -98,7 +99,7 @@ type spanResults struct {
 	endedWithNewline bool
 }
 
-func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle, truncate bool) (op.CallOp, textIterator) {
+func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle, truncate, keepSpace bool) (op.CallOp, textIterator) {
 	var glyphs [32]text.Glyph
 	maxLines := 0
 	if truncate {
@@ -107,17 +108,17 @@ func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle,
 	lineHeight := fixed.I(gtx.Sp(t.LineHeight))
 	// shape the text of the current span
 	macro := op.Record(gtx.Ops)
-	paint.ColorOp{Color: span.Color}.Add(gtx.Ops)
 	t.Shaper.LayoutString(text.Parameters{
-		Font:            span.Font,
-		PxPerEm:         fixed.I(gtx.Sp(span.Size)),
-		MaxLines:        maxLines,
-		MaxWidth:        maxWidth,
-		Truncator:       "\u200b", // Unicode zero-width space.
-		Locale:          gtx.Locale,
-		WrapPolicy:      t.WrapPolicy.textPolicy(),
-		LineHeight:      lineHeight,
-		LineHeightScale: t.LineHeightScale,
+		Font:             span.Font,
+		PxPerEm:          fixed.I(gtx.Sp(span.Size)),
+		MaxLines:         maxLines,
+		MaxWidth:         maxWidth,
+		Truncator:        "\u200b", // Unicode zero-width space.
+		Locale:           gtx.Locale,
+		WrapPolicy:       t.WrapPolicy.textPolicy(),
+		LineHeight:       lineHeight,
+		LineHeightScale:  t.LineHeightScale,
+		DisableSpaceTrim: keepSpace,
 	}, span.Content)
 	ti := textIterator{
 		viewport: image.Rectangle{Max: gtx.Constraints.Max},
@@ -126,7 +127,7 @@ func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle,
 
 	line := glyphs[:0]
 	for g, ok := t.Shaper.NextGlyph(); ok; g, ok = t.Shaper.NextGlyph() {
-		line, ok = ti.paintGlyph(gtx, t.Shaper, g, line)
+		line, ok = ti.paintGlyph(gtx, t.Shaper, span.Color, g, line)
 		if !ok {
 			break
 		}
@@ -134,14 +135,28 @@ func (t TextStyle) iterateSpan(gtx layout.Context, maxWidth int, span SpanStyle,
 	return macro.Stop(), ti
 }
 
+// fontAscent is how far the span's own font rises over the baseline. A line of
+// a set height stands on it, so that a taller font a symbol or an emoji falls
+// back to moves neither its line nor the ones under it.
+func (t TextStyle) fontAscent(gtx layout.Context, span SpanStyle) int {
+	t.Shaper.LayoutString(text.Parameters{
+		Font:     span.Font,
+		PxPerEm:  fixed.I(gtx.Sp(span.Size)),
+		MaxWidth: gtx.Constraints.Max.X,
+		Locale:   gtx.Locale,
+	}, "x")
+	g, _ := t.Shaper.NextGlyph()
+	return int(g.Y)
+}
+
 func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle) spanResults {
-	call, ti := t.iterateSpan(gtx, maxWidth, span, true)
+	call, ti := t.iterateSpan(gtx, maxWidth, span, true, false)
 	runesDisplayed := ti.runes
 	multiLine := runesDisplayed < utf8.RuneCountInString(span.Content)
 	endedWithNewline := ti.hasNewline
 	if multiLine {
 		var i int
-		for i = 0; i < runesDisplayed; {
+		for range runesDisplayed {
 			_, sz := utf8.DecodeRuneInString(span.Content[i:])
 			i += sz
 		}
@@ -153,10 +168,17 @@ func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle) 
 			// If we're only wrapping on word boundaries, we failed to display any runes whatsoever,
 			// and it wasn't due to a hard newline, we need to line-wrap without truncation to discover
 			// the word that doesn't fit on the line.
-			call, ti = t.iterateSpan(gtx, maxWidth, span, false)
+			call, ti = t.iterateSpan(gtx, maxWidth, span, false, false)
 			runesDisplayed = ti.runes
 			multiLine = runesDisplayed < utf8.RuneCountInString(span.Content)
 			endedWithNewline = ti.hasNewline
+		}
+	}
+	if last, _ := utf8.DecodeLastRuneInString(span.Content); !multiLine && unicode.IsSpace(last) && last != '\n' {
+		// The shaper drops the space that ends a line, but the next span
+		// goes on after this one's, as long as there is room for it.
+		if spaced, spacedTI := t.iterateSpan(gtx, maxWidth, span, true, true); spacedTI.runes == ti.runes && spacedTI.bounds.Dx() <= maxWidth {
+			call, ti = spaced, spacedTI
 		}
 	}
 	return spanResults{
@@ -233,8 +255,12 @@ func (t TextStyle) Layout(gtx layout.Context, spanFn func(gtx layout.Context, id
 			if lineDims.Y < res.height {
 				lineDims.Y = res.height
 			}
-			if lineAscent < res.ascent {
-				lineAscent = res.ascent
+			ascent := res.ascent
+			if t.LineHeight != 0 {
+				ascent = t.fontAscent(gtx, span)
+			}
+			if lineAscent < ascent {
+				lineAscent = ascent
 			}
 
 			// update the width of the overall text
@@ -251,7 +277,8 @@ func (t TextStyle) Layout(gtx layout.Context, spanFn func(gtx layout.Context, id
 			for i, shape := range lineShapes {
 				// lay out this span
 				span = spans[i+lineStartIndex]
-				shape.offset.Y = overallSize.Y
+				// spans of different fonts or sizes share the line's baseline
+				shape.offset.Y = overallSize.Y + lineAscent - shape.ascent
 				span.Layout(gtx, shape)
 
 				if spanFn == nil {

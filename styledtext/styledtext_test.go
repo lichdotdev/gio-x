@@ -159,3 +159,20 @@ func TestStyledtextNewlines(t *testing.T) {
 		})
 	}
 }
+
+// TestStyledtextNewlineAfterMultibyte checks that a line ending in a newline
+// takes one line whether or not its runes are longer than a byte.
+func TestStyledtextNewlineAfterMultibyte(t *testing.T) {
+	gtx := app.NewContext(new(op.Ops), app.FrameEvent{
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Size:   image.Point{X: 400, Y: 1000},
+	})
+	gtx.Constraints.Min = image.Point{}
+	shaper := text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
+	height := func(first string) int {
+		return Text(shaper, SpanStyle{Size: 12, Content: first}, SpanStyle{Size: 12, Content: "b"}).Layout(gtx, nil).Size.Y
+	}
+	if got, want := height("ação ãé\n"), height("acao ae\n"); got != want {
+		t.Errorf("accented line and the next are %dpx tall, want %dpx as without accents", got, want)
+	}
+}
