@@ -149,6 +149,32 @@ func (t TextStyle) fontAscent(gtx layout.Context, span SpanStyle) int {
 	return int(g.Y)
 }
 
+// ascents keeps the fontAscent of the fonts and sizes one Layout has met: a
+// text sets many spans in few of them.
+type ascents struct {
+	met [8]struct {
+		font   font.Font
+		size   unit.Sp
+		ascent int
+	}
+	n int
+}
+
+func (a *ascents) of(gtx layout.Context, t TextStyle, span SpanStyle) int {
+	for i := range a.met[:a.n] {
+		if m := &a.met[i]; m.size == span.Size && m.font == span.Font {
+			return m.ascent
+		}
+	}
+	ascent := t.fontAscent(gtx, span)
+	if a.n < len(a.met) {
+		m := &a.met[a.n]
+		m.font, m.size, m.ascent = span.Font, span.Size, ascent
+		a.n++
+	}
+	return ascent
+}
+
 func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle) spanResults {
 	call, ti := t.iterateSpan(gtx, maxWidth, span, true, false)
 	runesDisplayed := ti.runes
@@ -174,8 +200,8 @@ func (t TextStyle) layoutSpan(gtx layout.Context, maxWidth int, span SpanStyle) 
 			endedWithNewline = ti.hasNewline
 		}
 	}
-	if last, _ := utf8.DecodeLastRuneInString(span.Content); !multiLine && unicode.IsSpace(last) && last != '\n' {
-		// The shaper drops the space that ends a line, but the next span
+	if last, _ := utf8.DecodeLastRuneInString(span.Content); !multiLine && ti.lastAdvance == 0 && unicode.IsSpace(last) && last != '\n' {
+		// The shaper dropped the space that ends a line, but the next span
 		// goes on after this one's, as long as there is room for it.
 		if spaced, spacedTI := t.iterateSpan(gtx, maxWidth, span, true, true); spacedTI.runes == ti.runes && spacedTI.bounds.Dx() <= maxWidth {
 			call, ti = spaced, spacedTI
@@ -222,6 +248,7 @@ func (t TextStyle) Layout(gtx layout.Context, spanFn func(gtx layout.Context, id
 	var (
 		lineDims       image.Point
 		lineAscent     int
+		fontAscents    ascents
 		overallSize    image.Point
 		lineShapes     []spanShape
 		lineStartIndex int
@@ -257,7 +284,7 @@ func (t TextStyle) Layout(gtx layout.Context, spanFn func(gtx layout.Context, id
 			}
 			ascent := res.ascent
 			if t.LineHeight != 0 {
-				ascent = t.fontAscent(gtx, span)
+				ascent = fontAscents.of(gtx, t, span)
 			}
 			if lineAscent < ascent {
 				lineAscent = ascent

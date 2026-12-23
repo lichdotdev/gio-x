@@ -49,6 +49,8 @@ type textIterator struct {
 	first bool
 	// baseline tracks the location of the first line of text's baseline.
 	baseline int
+	// lastAdvance is the advance of the last glyph counted in runes.
+	lastAdvance fixed.Int26_6
 }
 
 // processGlyph checks whether the glyph is visible within the iterator's configured
@@ -70,6 +72,7 @@ func (it *textIterator) processGlyph(g text.Glyph, ok bool) (_ text.Glyph, visib
 		return g, false
 	}
 	it.runes += int(g.Runes)
+	it.lastAdvance = g.Advance
 	it.hasNewline = it.hasNewline || (g.Flags&text.FlagLineBreak > 0 && g.Flags&text.FlagParagraphBreak > 0)
 	if it.maxLines > 0 {
 		if g.Flags&text.FlagLineBreak != 0 {
